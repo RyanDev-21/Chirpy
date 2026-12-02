@@ -1,11 +1,11 @@
 -- name: CreateStory :exec
-INSERT INTO stories (id, user_id, created_at, expires_at, stickers, repost_of) VALUES (@id, @user_id, @now::timestamp, @expires_at::timestamp, @stickers, @repost_of);
+INSERT INTO stories (id, user_id, created_at, expires_at, stickers, repost_of, photo_id) VALUES (@id, @user_id, @now::timestamp, @expires_at::timestamp, @stickers, @repost_of, @photo_id);
 
 -- name: CountActiveStories :one
 SELECT count(*)::int FROM stories WHERE user_id = @user_id AND expires_at > @now::timestamp;
 
 -- name: MyStories :many
-SELECT s.id, s.created_at, s.expires_at, s.stickers, (SELECT count(*) FROM story_views v WHERE v.story_id = s.id)::int AS views,
+SELECT s.id, s.created_at, s.expires_at, s.stickers, s.photo_id, (SELECT count(*) FROM story_views v WHERE v.story_id = s.id)::int AS views,
        s.repost_of, ou.id AS orig_user_id, COALESCE(ou.name, '')::text AS orig_name, COALESCE(ou.display_name, '')::text AS orig_display
 FROM stories s
 LEFT JOIN stories os ON os.id = s.repost_of
@@ -16,7 +16,7 @@ ORDER BY s.created_at, s.id;
 -- name: FriendStories :many
 -- my friends' live stories (not muted by me, not from suspended accounts),
 -- oldest first per person, and whether I've seen each
-SELECT s.id, s.user_id, u.name, u.display_name, u.avatar_at, u.character, u.character_v, s.created_at, s.expires_at, s.stickers,
+SELECT s.id, s.user_id, u.name, u.display_name, u.avatar_at, u.character, u.character_v, s.created_at, s.expires_at, s.stickers, s.photo_id,
        EXISTS (SELECT 1 FROM story_views v WHERE v.story_id = s.id AND v.viewer_id = @me::uuid)::bool AS seen,
        s.repost_of, ou.id AS orig_user_id, COALESCE(ou.name, '')::text AS orig_name, COALESCE(ou.display_name, '')::text AS orig_display
 FROM stories s
@@ -106,5 +106,5 @@ SELECT id, name, display_name FROM users WHERE id = ANY(@ids::uuid[]);
 SELECT s.id, s.user_id, s.expires_at, m.id AS media_id
 FROM stories s
 JOIN story_mentions sm ON sm.story_id = s.id AND sm.user_id = @me::uuid
-JOIN media m ON m.message_id = s.id AND m.chat_type = 'story' AND m.deleted_at IS NULL
+JOIN media m ON m.id = s.photo_id AND m.deleted_at IS NULL
 WHERE s.id = @id AND s.repost_of IS NULL AND s.expires_at > @now::timestamp;

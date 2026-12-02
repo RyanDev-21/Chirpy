@@ -628,6 +628,19 @@ then `PUT` it), then `POST /api/stories` `{"media_id":"…"}` →
   - At most 3; anything out of range or malformed is `400`.
   - The pigeon drawn is the poster's **current** character (`character` on
     the friend's entry; your own for `mine`).
+- **GIF stickers** (optional, up to 3, counted apart from the pigeons): a
+  GIF from the keyboard that keeps moving over the photo.
+  - Upload it like a photo (`POST /api/media` `kind: "image"`,
+    `content_type: "image/gif"`, then `PUT`), then
+    `{"type":"gif","media_id":"…","x","y","size","rotation"}` (same ranges;
+    `size` is its width, and the height follows the GIF's proportions).
+  - `media_id` must be your own `image/gif` upload, not used anywhere else
+    (`400` otherwise).
+  - Each `gif` sticker comes back (in the `201` and in `GET /api/stories`)
+    with `media`, the same object as the story's photo. Load it with
+    `GET /api/media/{id}`.
+  - Only people who can see the story can load it. It goes when the story
+    is deleted or expires. A GIF whose file is already gone is left out.
 - **Mention stickers** (optional, up to 10 people):
   `{"type":"mention","user_id":"friend-uuid","x","y","size","rotation"}`
   (same ranges).
@@ -702,6 +715,7 @@ history (`message_info.Msg.story_id`) and in the `msg` event, so show
   tapping opens the chat.
 
 **Later:** `"type":"emoji"` stickers kept as data (so they can animate).
+A repost doesn't carry the original's stickers (pigeons, GIFs).
 Video stories, up to 60 s (the phone trims to 15, 30, 45 or 60),
 with `duration_ms` and a still. Not in v1.
 

@@ -233,6 +233,7 @@ type Story struct {
 	ExpiresAt pgtype.Timestamp
 	Stickers  []byte
 	RepostOf  pgtype.UUID
+	PhotoID   pgtype.UUID
 }
 
 type StoryMention struct {

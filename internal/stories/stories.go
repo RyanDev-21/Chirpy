@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	ErrBadStickers = errors.New(`stickers: at most 3 {"type":"pigeon","anim":<a one-pigeon catalog animation>} and 10 {"type":"mention","user_id":<a friend>}, each with "x":0-1,"y":0-1,"size":0.1-0.8,"rotation":-180-180`)
+	ErrBadStickers = errors.New(`stickers: at most 3 {"type":"pigeon","anim":<a one-pigeon catalog animation>}, 3 {"type":"gif","media_id":<your own image/gif upload>} and 10 {"type":"mention","user_id":<a friend>}, each with "x":0-1,"y":0-1,"size":0.1-0.8,"rotation":-180-180`)
 	ErrTooMany     = errors.New("at most 30 stories at a time")
 	ErrNotFound    = errors.New("story not found")
 )
@@ -60,7 +60,7 @@ type Store interface {
 
 // Media is implemented by *media.Service.
 type Media interface {
-	AttachStory(ctx context.Context, owner, id, storyID uuid.UUID, expires time.Time) (media.Attachment, error)
+	AttachStory(ctx context.Context, owner, id, storyID uuid.UUID, expires time.Time, contentType string) (media.Attachment, error)
 	ForMessages(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]media.Attachment, error)
 	ExpireMessage(ctx context.Context, id uuid.UUID) error
 	Duplicate(ctx context.Context, owner, srcID uuid.UUID) (uuid.UUID, error)
@@ -124,19 +124,33 @@ func me(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
-func (h *Handler) mediaOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*media.Attachment, error) {
+// filesOf returns the live files of these stories (photos and GIF
+// stickers), by file id.
+func (h *Handler) filesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]media.Attachment, error) {
 	all, err := h.media.ForMessages(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := map[uuid.UUID]*media.Attachment{}
-	for id, list := range all {
-		if len(list) > 0 && !list[0].Expired {
-			a := list[0]
-			out[id] = &a
+	out := map[uuid.UUID]media.Attachment{}
+	for _, list := range all {
+		for _, a := range list {
+			if !a.Expired {
+				out[a.ID] = a
+			}
 		}
 	}
 	return out, nil
+}
+
+// photo is a story's photo (nil if it's gone already).
+func photo(files map[uuid.UUID]media.Attachment, id pgtype.UUID) *media.Attachment {
+	if !id.Valid {
+		return nil
+	}
+	if a, ok := files[uuid.UUID(id.Bytes)]; ok {
+		return &a
+	}
+	return nil
 }
 
 // Create handles POST /api/stories {"media_id"}: a photo uploaded with
@@ -154,7 +168,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "media_id is required")
 		return
 	}
-	stickers, mentions, err := stickersJSON(b.Stickers)
+	stickers, mentions, gifs, err := stickersJSON(b.Stickers)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -185,16 +199,28 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	id, _ := uuid.NewV7()
 	expires := now.Add(Lifetime)
 	// the story row first: the photo's access check looks for it
-	if err := h.db.CreateStory(r.Context(), database.CreateStoryParams{ID: id, UserID: uid, Now: ts(now), ExpiresAt: ts(expires), Stickers: stickers}); err != nil {
+	if err := h.db.CreateStory(r.Context(), database.CreateStoryParams{ID: id, UserID: uid, Now: ts(now), ExpiresAt: ts(expires), Stickers: stickers,
+		PhotoID: pgtype.UUID{Bytes: b.MediaID, Valid: true}}); err != nil {
 		httpx.ServerError(w, r, err)
 		return
 	}
-	a, err := h.media.AttachStory(r.Context(), uid, b.MediaID, id, expires)
+	a, err := h.media.AttachStory(r.Context(), uid, b.MediaID, id, expires, "")
+	files := map[uuid.UUID]media.Attachment{}
+	for _, g := range gifs { // each GIF sticker's file lives and goes with the story
+		if err != nil {
+			break
+		}
+		var ga media.Attachment
+		if ga, err = h.media.AttachStory(r.Context(), uid, g, id, expires, "image/gif"); err == nil {
+			files[g] = ga
+		}
+	}
 	if err != nil {
+		_ = h.media.ExpireMessage(r.Context(), id) // files attached before the failure
 		_, _ = h.db.DeleteStory(r.Context(), database.DeleteStoryParams{ID: id, Owner: uid})
 		switch {
 		case errors.Is(err, media.ErrBadAttachment):
-			httpx.Error(w, http.StatusBadRequest, "media_id must be your own uploaded photo, not used yet")
+			httpx.Error(w, http.StatusBadRequest, "media_id (and each GIF sticker's media_id, image/gif) must be your own upload, not used yet")
 		case errors.Is(err, media.ErrDisabled):
 			httpx.Error(w, http.StatusServiceUnavailable, "photos are not available")
 		default:
@@ -212,7 +238,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		h.mentioned(r.Context(), id, uid, mentions)
 	}
 	zero := 0
-	httpx.JSON(w, http.StatusCreated, Story{ID: id, CreatedAt: now, ExpiresAt: expires, Media: &a, Views: &zero, Stickers: stickers})
+	out := []Story{{ID: id, CreatedAt: now, ExpiresAt: expires, Media: &a, Views: &zero, Stickers: stickers}}
+	if err := h.decorate(r.Context(), out, nil, files); err != nil {
+		httpx.ServerError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out[0])
 }
 
 // List handles GET /api/stories: my live stories, and my friends' (people
@@ -240,7 +271,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	for _, s := range friends {
 		ids = append(ids, s.ID)
 	}
-	photos, err := h.mediaOf(r.Context(), ids)
+	files, err := h.filesOf(r.Context(), ids)
 	if err != nil {
 		httpx.ServerError(w, r, err)
 		return
@@ -248,7 +279,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	my := make([]Story, 0, len(mine))
 	for _, s := range mine {
 		views := int(s.Views)
-		my = append(my, Story{ID: s.ID, CreatedAt: s.CreatedAt.Time.UTC(), ExpiresAt: s.ExpiresAt.Time.UTC(), Media: photos[s.ID], Views: &views, Stickers: s.Stickers,
+		my = append(my, Story{ID: s.ID, CreatedAt: s.CreatedAt.Time.UTC(), ExpiresAt: s.ExpiresAt.Time.UTC(), Media: photo(files, s.PhotoID), Views: &views, Stickers: s.Stickers,
 			RepostOf: origin(s.RepostOf, s.OrigUserID, s.OrigName, s.OrigDisplay)})
 	}
 	people := []Person{}
@@ -260,13 +291,13 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		p := &people[len(people)-1]
 		seen := s.Seen
-		p.Stories = append(p.Stories, Story{ID: s.ID, CreatedAt: s.CreatedAt.Time.UTC(), ExpiresAt: s.ExpiresAt.Time.UTC(), Media: photos[s.ID], Seen: &seen, Stickers: s.Stickers,
+		p.Stories = append(p.Stories, Story{ID: s.ID, CreatedAt: s.CreatedAt.Time.UTC(), ExpiresAt: s.ExpiresAt.Time.UTC(), Media: photo(files, s.PhotoID), Seen: &seen, Stickers: s.Stickers,
 			RepostOf: origin(s.RepostOf, s.OrigUserID, s.OrigName, s.OrigDisplay)})
 		p.AllSeen = p.AllSeen && seen
 		latest[s.UserID] = s.CreatedAt.Time
 	}
 	sortPeople(people, latest)
-	if err := h.nameMentions(r.Context(), my, people); err != nil {
+	if err := h.decorate(r.Context(), my, people, files); err != nil {
 		httpx.ServerError(w, r, err)
 		return
 	}
@@ -447,66 +478,76 @@ func (h *Handler) Mutes(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"muted": out})
 }
 
-// MaxStickers is how many pigeon stickers one story may carry, and
-// MaxMentions how many friends it may mention.
+// MaxStickers is how many pigeon stickers one story may carry, MaxGIFs how
+// many GIF stickers, and MaxMentions how many friends it may mention.
 const (
 	MaxStickers = 3
+	MaxGIFs     = 3
 	MaxMentions = 10
 )
 
 // Sticker is something drawn over a story's photo, kept as data (not
 // flattened into the JPEG). Positions are fractions of the 9:16 photo.
 //   - "pigeon": the poster's pigeon playing a one-pigeon catalog animation;
-//   - "mention": a friend (user_id); they're told, and may repost it.
+//   - "mention": a friend (user_id); they're told, and may repost it;
+//   - "gif": a GIF from the keyboard (media_id: the poster's own image/gif
+//     upload), its own file so it keeps moving.
 type Sticker struct {
 	Type     string     `json:"type"`
 	Anim     string     `json:"anim,omitempty"`
 	UserID   *uuid.UUID `json:"user_id,omitempty"`
+	MediaID  *uuid.UUID `json:"media_id,omitempty"`
 	X        float64    `json:"x"`
 	Y        float64    `json:"y"`
 	Size     float64    `json:"size"`
 	Rotation float64    `json:"rotation"`
-	// Name and DisplayName are filled in on read, for mentions.
-	Name        string `json:"name,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
+	// Filled in on read: the person a mention points at, and a GIF's file.
+	Name        string            `json:"name,omitempty"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Media       *media.Attachment `json:"media,omitempty"`
 }
 
-// stickersJSON checks the stickers and returns them as stored (nil: none)
-// and the friends mentioned (each once).
-func stickersJSON(list []Sticker) ([]byte, []uuid.UUID, error) {
+// stickersJSON checks the stickers and returns them as stored (nil: none),
+// the friends mentioned (each once), and the GIF files.
+func stickersJSON(list []Sticker) ([]byte, []uuid.UUID, []uuid.UUID, error) {
 	if len(list) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	pigeons := 0
-	var mentions []uuid.UUID
+	var mentions, gifs []uuid.UUID
 	for i := range list {
 		s := &list[i]
-		s.Name, s.DisplayName = "", ""
+		s.Name, s.DisplayName, s.Media = "", "", nil
 		if s.X < 0 || s.X > 1 || s.Y < 0 || s.Y > 1 || s.Size < 0.1 || s.Size > 0.8 || s.Rotation < -180 || s.Rotation > 180 {
-			return nil, nil, ErrBadStickers
+			return nil, nil, nil, ErrBadStickers
 		}
 		switch s.Type {
 		case "pigeon":
-			if !characters.Solo(s.Anim) || s.UserID != nil {
-				return nil, nil, ErrBadStickers
+			if !characters.Solo(s.Anim) || s.UserID != nil || s.MediaID != nil {
+				return nil, nil, nil, ErrBadStickers
 			}
 			pigeons++
 		case "mention":
-			if s.UserID == nil || *s.UserID == uuid.Nil || s.Anim != "" {
-				return nil, nil, ErrBadStickers
+			if s.UserID == nil || *s.UserID == uuid.Nil || s.Anim != "" || s.MediaID != nil {
+				return nil, nil, nil, ErrBadStickers
 			}
 			if !slices.Contains(mentions, *s.UserID) {
 				mentions = append(mentions, *s.UserID)
 			}
+		case "gif":
+			if s.MediaID == nil || *s.MediaID == uuid.Nil || s.Anim != "" || s.UserID != nil || slices.Contains(gifs, *s.MediaID) {
+				return nil, nil, nil, ErrBadStickers
+			}
+			gifs = append(gifs, *s.MediaID)
 		default:
-			return nil, nil, ErrBadStickers
+			return nil, nil, nil, ErrBadStickers
 		}
 	}
-	if pigeons > MaxStickers || len(mentions) > MaxMentions {
-		return nil, nil, ErrBadStickers
+	if pigeons > MaxStickers || len(gifs) > MaxGIFs || len(mentions) > MaxMentions {
+		return nil, nil, nil, ErrBadStickers
 	}
 	b, err := json.Marshal(list)
-	return b, mentions, err
+	return b, mentions, gifs, err
 }
 
 // Origin is the story a repost shares, and who posted it.
@@ -524,9 +565,10 @@ func origin(story, user pgtype.UUID, name, display string) *Origin {
 	return &Origin{StoryID: story.Bytes, UserID: user.Bytes, Name: name, DisplayName: users.ShownName(name, display)}
 }
 
-// nameMentions fills in the names of the people mention stickers point at
-// (they may not be the viewer's friends).
-func (h *Handler) nameMentions(ctx context.Context, mine []Story, people []Person) error {
+// decorate fills in what stickers point at: the names of the people
+// mentioned (they may not be the viewer's friends) and GIF files (from
+// files, by id; a GIF whose file is gone is left out).
+func (h *Handler) decorate(ctx context.Context, mine []Story, people []Person, files map[uuid.UUID]media.Attachment) error {
 	var all []*Story
 	for i := range mine {
 		all = append(all, &mine[i])
@@ -539,7 +581,7 @@ func (h *Handler) nameMentions(ctx context.Context, mine []Story, people []Perso
 	var ids []uuid.UUID
 	parsed := map[*Story][]Sticker{}
 	for _, st := range all {
-		if len(st.Stickers) == 0 || !bytes.Contains(st.Stickers, []byte(`"mention"`)) {
+		if len(st.Stickers) == 0 || (!bytes.Contains(st.Stickers, []byte(`"mention"`)) && !bytes.Contains(st.Stickers, []byte(`"gif"`))) {
 			continue
 		}
 		var list []Sticker
@@ -553,27 +595,38 @@ func (h *Handler) nameMentions(ctx context.Context, mine []Story, people []Perso
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	rows, err := h.db.UserNames(ctx, ids)
-	if err != nil {
-		return err
-	}
 	names := map[uuid.UUID]database.UserNamesRow{}
-	for _, r := range rows {
-		names[r.ID] = r
+	if len(ids) > 0 {
+		rows, err := h.db.UserNames(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			names[r.ID] = r
+		}
 	}
 	for st, list := range parsed {
-		for i := range list {
-			if list[i].UserID == nil {
-				continue
+		kept := list[:0]
+		for _, s := range list {
+			switch {
+			case s.UserID != nil:
+				if n, ok := names[*s.UserID]; ok {
+					s.Name, s.DisplayName = n.Name, users.ShownName(n.Name, n.DisplayName)
+				}
+			case s.MediaID != nil:
+				a, ok := files[*s.MediaID]
+				if !ok {
+					continue
+				}
+				s.Media = &a
 			}
-			if n, ok := names[*list[i].UserID]; ok {
-				list[i].Name, list[i].DisplayName = n.Name, users.ShownName(n.Name, n.DisplayName)
-			}
+			kept = append(kept, s)
 		}
-		if b, err := json.Marshal(list); err == nil {
+		if len(kept) == 0 {
+			st.Stickers = nil
+			continue
+		}
+		if b, err := json.Marshal(kept); err == nil {
 			st.Stickers = b
 		}
 	}
@@ -631,7 +684,7 @@ func (h *Handler) Repost(w http.ResponseWriter, r *http.Request) {
 	newID, _ := uuid.NewV7()
 	expires := src.ExpiresAt.Time.UTC() // ends with the original
 	err = h.db.CreateStory(r.Context(), database.CreateStoryParams{ID: newID, UserID: uid, Now: ts(now), ExpiresAt: ts(expires),
-		RepostOf: pgtype.UUID{Bytes: id, Valid: true}})
+		RepostOf: pgtype.UUID{Bytes: id, Valid: true}, PhotoID: pgtype.UUID{Bytes: copyID, Valid: true}})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		httpx.Error(w, http.StatusConflict, "you already reposted this story")
@@ -641,7 +694,7 @@ func (h *Handler) Repost(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err)
 		return
 	}
-	a, err := h.media.AttachStory(r.Context(), uid, copyID, newID, expires)
+	a, err := h.media.AttachStory(r.Context(), uid, copyID, newID, expires, "")
 	if err != nil {
 		_, _ = h.db.DeleteStory(r.Context(), database.DeleteStoryParams{ID: newID, Owner: uid})
 		httpx.ServerError(w, r, err)

@@ -59,7 +59,7 @@ func (q *Queries) CountActiveStories(ctx context.Context, arg CountActiveStories
 }
 
 const createStory = `-- name: CreateStory :exec
-INSERT INTO stories (id, user_id, created_at, expires_at, stickers, repost_of) VALUES ($1, $2, $3::timestamp, $4::timestamp, $5, $6)
+INSERT INTO stories (id, user_id, created_at, expires_at, stickers, repost_of, photo_id) VALUES ($1, $2, $3::timestamp, $4::timestamp, $5, $6, $7)
 `
 
 type CreateStoryParams struct {
@@ -69,6 +69,7 @@ type CreateStoryParams struct {
 	ExpiresAt pgtype.Timestamp
 	Stickers  []byte
 	RepostOf  pgtype.UUID
+	PhotoID   pgtype.UUID
 }
 
 func (q *Queries) CreateStory(ctx context.Context, arg CreateStoryParams) error {
@@ -79,6 +80,7 @@ func (q *Queries) CreateStory(ctx context.Context, arg CreateStoryParams) error 
 		arg.ExpiresAt,
 		arg.Stickers,
 		arg.RepostOf,
+		arg.PhotoID,
 	)
 	return err
 }
@@ -113,7 +115,7 @@ func (q *Queries) DeleteStory(ctx context.Context, arg DeleteStoryParams) (int64
 }
 
 const friendStories = `-- name: FriendStories :many
-SELECT s.id, s.user_id, u.name, u.display_name, u.avatar_at, u.character, u.character_v, s.created_at, s.expires_at, s.stickers,
+SELECT s.id, s.user_id, u.name, u.display_name, u.avatar_at, u.character, u.character_v, s.created_at, s.expires_at, s.stickers, s.photo_id,
        EXISTS (SELECT 1 FROM story_views v WHERE v.story_id = s.id AND v.viewer_id = $1::uuid)::bool AS seen,
        s.repost_of, ou.id AS orig_user_id, COALESCE(ou.name, '')::text AS orig_name, COALESCE(ou.display_name, '')::text AS orig_display
 FROM stories s
@@ -146,6 +148,7 @@ type FriendStoriesRow struct {
 	CreatedAt   pgtype.Timestamp
 	ExpiresAt   pgtype.Timestamp
 	Stickers    []byte
+	PhotoID     pgtype.UUID
 	Seen        bool
 	RepostOf    pgtype.UUID
 	OrigUserID  pgtype.UUID
@@ -175,6 +178,7 @@ func (q *Queries) FriendStories(ctx context.Context, arg FriendStoriesParams) ([
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.Stickers,
+			&i.PhotoID,
 			&i.Seen,
 			&i.RepostOf,
 			&i.OrigUserID,
@@ -258,7 +262,7 @@ func (q *Queries) MuteStories(ctx context.Context, arg MuteStoriesParams) error 
 }
 
 const myStories = `-- name: MyStories :many
-SELECT s.id, s.created_at, s.expires_at, s.stickers, (SELECT count(*) FROM story_views v WHERE v.story_id = s.id)::int AS views,
+SELECT s.id, s.created_at, s.expires_at, s.stickers, s.photo_id, (SELECT count(*) FROM story_views v WHERE v.story_id = s.id)::int AS views,
        s.repost_of, ou.id AS orig_user_id, COALESCE(ou.name, '')::text AS orig_name, COALESCE(ou.display_name, '')::text AS orig_display
 FROM stories s
 LEFT JOIN stories os ON os.id = s.repost_of
@@ -277,6 +281,7 @@ type MyStoriesRow struct {
 	CreatedAt   pgtype.Timestamp
 	ExpiresAt   pgtype.Timestamp
 	Stickers    []byte
+	PhotoID     pgtype.UUID
 	Views       int32
 	RepostOf    pgtype.UUID
 	OrigUserID  pgtype.UUID
@@ -298,6 +303,7 @@ func (q *Queries) MyStories(ctx context.Context, arg MyStoriesParams) ([]MyStori
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.Stickers,
+			&i.PhotoID,
 			&i.Views,
 			&i.RepostOf,
 			&i.OrigUserID,
@@ -318,7 +324,7 @@ const repostSource = `-- name: RepostSource :one
 SELECT s.id, s.user_id, s.expires_at, m.id AS media_id
 FROM stories s
 JOIN story_mentions sm ON sm.story_id = s.id AND sm.user_id = $1::uuid
-JOIN media m ON m.message_id = s.id AND m.chat_type = 'story' AND m.deleted_at IS NULL
+JOIN media m ON m.id = s.photo_id AND m.deleted_at IS NULL
 WHERE s.id = $2 AND s.repost_of IS NULL AND s.expires_at > $3::timestamp
 `
 
