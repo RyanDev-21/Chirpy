@@ -294,3 +294,67 @@ func TestStoryMentionsAndReposts(t *testing.T) {
 	}
 	e.expect(e.do("GET", "/api/media/"+rp.Media.ID, dave.Token, nil), 404)
 }
+
+// GIF stickers: their own file, loaded by friends, gone with the story.
+func TestStoryGIFStickers(t *testing.T) {
+	e := newEnv(t)
+	alice, bob, stranger := e.signup("alice"), e.signup("bobby"), e.signup("stranger")
+	e.befriend(alice, bob)
+	photo := e.uploadFile(alice, "image", "image/jpeg", []byte("beach photo"))
+	gif := e.uploadFile(alice, "image", "image/gif", []byte("GIF89a moving"))
+	notGif := e.uploadFile(alice, "image", "image/jpeg", []byte("a jpeg"))
+	gifSticker := func(id string) map[string]any {
+		return map[string]any{"type": "gif", "media_id": id, "x": 0.3, "y": 0.25, "size": 0.35, "rotation": 6}
+	}
+	e.expect(e.do("POST", "/api/stories", alice.Token, map[string]any{"media_id": e.uploadFile(alice, "image", "image/jpeg", []byte("p2")), "stickers": []any{gifSticker(notGif)}}), 400)
+
+	var created struct {
+		ID    string `json:"id"`
+		Media struct {
+			ID string `json:"id"`
+		} `json:"media"`
+		Stickers []struct {
+			Type  string `json:"type"`
+			Media *struct {
+				ID          string `json:"id"`
+				ContentType string `json:"content_type"`
+			} `json:"media"`
+		} `json:"stickers"`
+	}
+	e.expect(e.do("POST", "/api/stories", alice.Token, map[string]any{"media_id": photo, "stickers": []any{
+		gifSticker(gif), map[string]any{"type": "pigeon", "anim": "wave_01", "x": 0.5, "y": 0.7, "size": 0.4, "rotation": 0},
+	}}), 201).json(t, &created)
+	if created.Media.ID != photo || len(created.Stickers) != 2 || created.Stickers[0].Media == nil ||
+		created.Stickers[0].Media.ID != gif || created.Stickers[0].Media.ContentType != "image/gif" || created.Stickers[1].Media != nil {
+		t.Fatalf("created %+v", created)
+	}
+	// a GIF backs one story only
+	e.expect(e.do("POST", "/api/stories", alice.Token, map[string]any{"media_id": e.uploadFile(alice, "image", "image/jpeg", []byte("p3")), "stickers": []any{gifSticker(gif)}}), 400)
+
+	var feed struct {
+		Friends []struct {
+			Stories []struct {
+				ID    string `json:"id"`
+				Media struct {
+					ID string `json:"id"`
+				} `json:"media"`
+				Stickers []struct {
+					Type  string `json:"type"`
+					Media *struct {
+						ID string `json:"id"`
+					} `json:"media"`
+				} `json:"stickers"`
+			} `json:"stories"`
+		} `json:"friends"`
+	}
+	e.expect(e.do("GET", "/api/stories", bob.Token, nil), 200).json(t, &feed)
+	st := feed.Friends[0].Stories[0]
+	if st.Media.ID != photo || st.Stickers[0].Media == nil || st.Stickers[0].Media.ID != gif {
+		t.Fatalf("bob sees %+v", st)
+	}
+	e.expect(e.do("GET", "/api/media/"+gif, bob.Token, nil), 200)
+	e.expect(e.do("GET", "/api/media/"+gif, stranger.Token, nil), 404)
+	// deleting the story takes the GIF with it
+	e.expect(e.do("DELETE", "/api/stories/"+created.ID, alice.Token, nil), 204)
+	e.expect(e.do("GET", "/api/media/"+gif, bob.Token, nil), 404)
+}
