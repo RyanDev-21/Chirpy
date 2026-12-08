@@ -1526,8 +1526,9 @@ apps, never execute them.
 
 ### Proposed: files on your other devices (not built yet)
 
-**Status: proposal, 8 December 2026.** Nothing below works yet. Frontend:
-please confirm or comment in `SERVER_STATUS.md`.
+**Status: agreed with the frontend, 8 December 2026. Not built yet.** For
+v1 the app shows "No longer available" for every expired file; the rest
+follows when the server side is built.
 
 **The problem:** the server keeps a file only for a while (see **How long the
 server keeps them** above). Text syncs to every device forever, but a file
@@ -1536,9 +1537,13 @@ phone) opens the chat. Then only the device that downloaded it has it.
 
 **1. A device id.** The app makes a random id once per installation (a
 UUID kept in the app's storage, not a hardware id) and sends it as the
-header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
+header `X-Chirpy-Device: <uuid>` on **every request** (and the WebSocket
+connect). Every route accepts it; routes that don't use it ignore it. With it the server knows
 **which of your devices** has which file:
-- downloading a file (`GET /api/media/{id}`) records "this device has it";
+- downloading a file (`GET /api/media/{id}`) records "this device has it".
+  It's recorded when the download link is handed out, not when the file
+  arrives, so a failed or cancelled download leaves a wrong record until
+  `MediaMissing` corrects it;
 - sending one records it for the sending device;
 - `POST /api/media/forget` `{"ids":["…"]}`: this device deleted these files
   from its storage (for example on the storage screen). `204`. At most 500
@@ -1558,7 +1563,8 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
   backup). Otherwise a reinstall restores the old id without the files.
 
 **2. Which message to show.** Once the server copy is gone
-(`"expired": true`), each file also says
+(`"expired": true`), each file in chat history and in the `msg` event
+also says
 **`"on_my_devices": true|false`**: whether one of your **other** devices
 (not the one asking) still has it.
 - `false`: **"This photo is no longer available."** No button.
@@ -1579,6 +1585,13 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
    {"upload_url","headers","expires_in"}` (the same kind of upload link as
    sending), and `PUT`s the file. Its size and type must match the
    original.
+   - **Only the first device restores.** Once one has called `restore`,
+     the others get `MediaRequestDone {"request_id"}`, and a later
+     `restore` for the same request gets `409`. A big file isn't uploaded
+     twice.
+   - The answering device decides when to upload (for example, it may hold
+     a large video until it's on Wi-Fi). A request stays open for **24
+     hours**.
 4. The asking device gets `MediaRestored {"media_id"}` and downloads it with
    `GET /api/media/{id}`, as usual.
 - **The restored copy is only for your own devices**, never the rest of
@@ -1594,6 +1607,15 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
   dead yet, may still count for a while. Requests to it go unanswered, so
   show "Open Chirpy on your other device and try again" after about 30
   seconds.
+
+**Phones in the background:** a phone with the app closed has no
+WebSocket, so `MediaWanted` only reaches devices with the app open, and
+`no_device_online` is the usual answer on phones in v1. Later, a data push
+`media_wanted` with the same payload will wake the other phone; the event
+names stay the same for that.
+
+**Web:** the web app keeps no files, so it never has one; it can only ask.
+Its device id lives in the browser's storage.
 
 **Cost:** one extra upload per rescued file, which is rare. The device
 records are small and are removed with the file and on sign-out.
