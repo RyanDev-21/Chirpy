@@ -1524,6 +1524,63 @@ apps, never execute them.
   their account also deletes the media.
 - Push for a message without text says `📷 Photo`, `🎥 Video`, `📷 3 photos`…
 
+### Proposed: files on your other devices (not built yet)
+
+**Status: proposal, 8 December 2026.** Nothing below works yet. Frontend:
+please confirm or comment in `SERVER_STATUS.md`.
+
+**The problem:** the server keeps a file only for a while (see **How long the
+server keeps them** above). Text syncs to every device forever, but a file
+can be gone from the server by the time a second device (a tablet, a new
+phone) opens the chat. Then only the device that downloaded it has it.
+
+**1. A device id.** The app makes a random id once per installation (a
+UUID kept in the app's storage, not a hardware id) and sends it as the
+header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
+**which of your devices** has which file:
+- downloading a file (`GET /api/media/{id}`) records "this device has it";
+- sending one records it for the sending device;
+- `POST /api/media/forget` `{"ids":["…"]}`: this device deleted these files
+  from its storage (for example on the storage screen). `204`. At most 500
+  ids per call.
+- Signing out (`POST /api/revoke` / logging out) with the header forgets
+  everything that device had.
+
+**2. Which message to show.** Once the server copy is gone
+(`"expired": true`), each file also says
+**`"on_my_devices": true|false`**: whether one of your **other** devices
+(not the one asking) still has it.
+- `false`: **"This photo is no longer available."** No button.
+- `true`: **"This photo is on your other device"** with a **"Get it from my
+  other device"** button (3).
+- The device asking knows itself whether it has the file, so check local
+  storage first.
+
+**3. Getting it from another device.**
+1. The device without it sends the WebSocket event
+   `MediaRequest {"media_id"}`. The server checks you may see the file (the
+   same rule as downloading).
+2. Your **own** devices that have it **and are online** get
+   `MediaWanted {"media_id","request_id"}`. Nobody else's devices are asked.
+3. A device that still has it calls `POST /api/media/{id}/restore` → `200
+   {"upload_url","headers","expires_in"}` (the same kind of upload link as
+   sending), and `PUT`s the file. Its size and type must match the
+   original.
+4. The asking device gets `MediaRestored {"media_id"}` and downloads it with
+   `GET /api/media/{id}`, as usual.
+- **The restored copy is only for your own devices**, never the rest of
+  the chat. A changed picture can't be passed off as what someone else
+  sent. It's kept 24 hours.
+- If none of your devices with the file is online, the asking device gets
+  `MediaUnavailable {"media_id","reason":"no_device_online"}`. Show "Open
+  Chirpy on your other device and try again."
+- A device that's lost or uninstalled without signing out still counts as
+  having its files. Requests to it simply go unanswered, so show the same
+  message after about 30 seconds.
+
+**Cost:** one extra upload per rescued file, which is rare. The device
+records are small and are removed with the file and on sign-out.
+
 ## Push notifications
 
 Sent through Firebase Cloud Messaging to phones that **aren't connected**
