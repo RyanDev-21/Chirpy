@@ -1545,6 +1545,17 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
   ids per call.
 - Signing out (`POST /api/revoke` / logging out) with the header forgets
   everything that device had.
+- **The app deleted without signing out** (then maybe installed again,
+  which makes a new device id). The old device's records go away in three
+  ways:
+  - **Push:** send the header when registering the push token too. Once
+    Google reports the token gone after an uninstall (the server already
+    deletes dead tokens), the server also forgets that device's files.
+  - **"I don't have it":** a device asked for a file it no longer has
+    answers `MediaMissing` (see 3). The server drops that record at once.
+  - **Unused devices:** a device not seen for 60 days loses its records.
+- Keep the device id **out of Android's automatic backup** (and iCloud
+  backup). Otherwise a reinstall restores the old id without the files.
 
 **2. Which message to show.** Once the server copy is gone
 (`"expired": true`), each file also says
@@ -1562,7 +1573,9 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
    same rule as downloading).
 2. Your **own** devices that have it **and are online** get
    `MediaWanted {"media_id","request_id"}`. Nobody else's devices are asked.
-3. A device that still has it calls `POST /api/media/{id}/restore` → `200
+3. A device that **no longer has it** sends
+   `MediaMissing {"media_id","request_id"}`, and the server forgets that
+   record. A device that still has it calls `POST /api/media/{id}/restore` → `200
    {"upload_url","headers","expires_in"}` (the same kind of upload link as
    sending), and `PUT`s the file. Its size and type must match the
    original.
@@ -1574,9 +1587,13 @@ header `X-Chirpy-Device: <uuid>` on media calls. With it the server knows
 - If none of your devices with the file is online, the asking device gets
   `MediaUnavailable {"media_id","reason":"no_device_online"}`. Show "Open
   Chirpy on your other device and try again."
-- A device that's lost or uninstalled without signing out still counts as
-  having its files. Requests to it simply go unanswered, so show the same
-  message after about 30 seconds.
+- If every asked device answers `MediaMissing`, the asking device gets
+  `MediaUnavailable {"media_id","reason":"gone"}`. Show "This photo is no
+  longer available."
+- A lost phone, or an uninstalled one whose push token hasn't been reported
+  dead yet, may still count for a while. Requests to it go unanswered, so
+  show "Open Chirpy on your other device and try again" after about 30
+  seconds.
 
 **Cost:** one extra upload per rescued file, which is rare. The device
 records are small and are removed with the file and on sign-out.
