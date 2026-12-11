@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"github.com/google/uuid"
 )
 
@@ -29,6 +31,7 @@ type Hub struct {
 	// calls, if set, handles call signalling and hears about each
 	// connection coming and going.
 	calls CallHandler
+	media MediaHandler
 
 	Register   chan *Client
 	Unregister chan *Client
@@ -68,6 +71,54 @@ type CallHandler interface {
 	HandleCall(ctx context.Context, from Conn, event string, payload json.RawMessage)
 	Connected(c Conn)
 	Disconnected(c Conn)
+}
+
+// MediaHandler handles "get it from my other device" events (Media*) from
+// connections that named their device.
+type MediaHandler interface {
+	HandleMedia(ctx context.Context, user uuid.UUID, device reqctx.Device, event string, payload json.RawMessage)
+}
+
+// SetMedia installs the media handler; call it before Run.
+func (h *Hub) SetMedia(m MediaHandler) { h.media = m }
+
+// OnlineDevice is one of a user's connected app installs.
+type OnlineDevice struct {
+	ID  uuid.UUID
+	Web bool
+}
+
+// OnlineDevices lists the devices a user is connected from (connections
+// without a device id are left out).
+func (h *Hub) OnlineDevices(user uuid.UUID) []OnlineDevice {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var out []OnlineDevice
+	for _, cl := range h.clients[user] {
+		if cl.Device != uuid.Nil && !slices.ContainsFunc(out, func(d OnlineDevice) bool { return d.ID == cl.Device }) {
+			out = append(out, OnlineDevice{ID: cl.Device, Web: cl.Web})
+		}
+	}
+	return out
+}
+
+// SendToDevice sends an event to every connection of one of a user's
+// devices.
+func (h *Hub) SendToDevice(user, device uuid.UUID, payload Event) {
+	bytes, err := json.Marshal(payload)
+	if err != nil || device == uuid.Nil {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, cl := range h.clients[user] {
+		if cl.Device == device {
+			select {
+			case cl.Send <- bytes:
+			default:
+			}
+		}
+	}
 }
 
 // SetCalls installs the call handler; call it before Run.

@@ -34,6 +34,9 @@ type sessionEnder struct {
 	devices interface {
 		ForgetDevices(ctx context.Context, userID uuid.UUID) error
 	}
+	files interface {
+		ForgetAllDevices(ctx context.Context, userID uuid.UUID) error
+	}
 }
 
 func (s *sessionEnder) RevokeAllRefreshTokens(ctx context.Context, userID uuid.UUID) error {
@@ -46,6 +49,12 @@ func (s *sessionEnder) RevokeAllRefreshTokens(ctx context.Context, userID uuid.U
 	s.hub.Disconnect(userID) // the socket was opened with an old token
 	if s.devices != nil {
 		if err := s.devices.ForgetDevices(ctx, userID); err != nil {
+			return err
+		}
+	}
+	// signed out everywhere: no device counts as having files any more
+	if s.files != nil {
+		if err := s.files.ForgetAllDevices(ctx, userID); err != nil {
 			return err
 		}
 	}

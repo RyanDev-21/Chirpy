@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
@@ -29,10 +30,29 @@ type Client struct {
 	UserID uuid.UUID
 	// ID tells this connection (device) apart from the user's others.
 	ID uuid.UUID
+	// Device is the app install (X-Chirpy-Device), zero if not sent; Web
+	// for the web app.
+	Device uuid.UUID
+	Web    bool
+
+	// mediaSince/mediaCount throttle Media* events (ReadPump only).
+	mediaSince time.Time
+	mediaCount int
 
 	// lastTyping throttles typing events per target chat. Only ReadPump's
 	// goroutine touches it, so it needs no lock.
 	lastTyping map[uuid.UUID]time.Time
+}
+
+// mediaPerMinute caps the Media* events one connection may send.
+const mediaPerMinute = 30
+
+func (c *Client) allowMedia(now time.Time) bool {
+	if now.Sub(c.mediaSince) >= time.Minute {
+		c.mediaSince, c.mediaCount = now, 0
+	}
+	c.mediaCount++
+	return c.mediaCount <= mediaPerMinute
 }
 
 // typingInterval is the minimum gap between two typing events a connection
@@ -145,6 +165,14 @@ func (c *Client) WritePump() {
 func (c *Client) handleEvent(ev InCommingEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if strings.HasPrefix(ev.Event, "Media") {
+		if h := c.Hub.media; h != nil && c.Device != uuid.Nil && c.allowMedia(time.Now()) {
+			mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer mcancel()
+			h.HandleMedia(mctx, c.UserID, reqctx.Device{ID: c.Device, Web: c.Web}, ev.Event, ev.Payload)
+		}
+		return
+	}
 	if strings.HasPrefix(ev.Event, "Call") {
 		if h := c.Hub.calls; h != nil {
 			h.HandleCall(ctx, Conn{User: c.UserID, ID: c.ID}, ev.Event, ev.Payload)

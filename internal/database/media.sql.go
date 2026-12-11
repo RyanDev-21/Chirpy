@@ -210,8 +210,8 @@ func (q *Queries) CreateMedia(ctx context.Context, arg CreateMediaParams) error 
 }
 
 const expireMediaOfGroup = `-- name: ExpireMediaOfGroup :exec
-UPDATE media SET expires_at = $1::timestamp
-WHERE chat_type = 'public' AND chat_id = $2 AND deleted_at IS NULL
+UPDATE media SET expires_at = CASE WHEN deleted_at IS NULL THEN $1::timestamp ELSE expires_at END, withdrawn = true
+WHERE chat_type = 'public' AND chat_id = $2
 `
 
 type ExpireMediaOfGroupParams struct {
@@ -226,7 +226,8 @@ func (q *Queries) ExpireMediaOfGroup(ctx context.Context, arg ExpireMediaOfGroup
 }
 
 const expireMediaOfMessage = `-- name: ExpireMediaOfMessage :exec
-UPDATE media SET expires_at = $1::timestamp WHERE message_id = $2 AND deleted_at IS NULL
+UPDATE media SET expires_at = CASE WHEN deleted_at IS NULL THEN $1::timestamp ELSE expires_at END, withdrawn = true
+WHERE message_id = $2
 `
 
 type ExpireMediaOfMessageParams struct {
@@ -235,13 +236,14 @@ type ExpireMediaOfMessageParams struct {
 }
 
 // deleting a message deletes its media at the next cleanup
+// (and it's never restored from someone's device)
 func (q *Queries) ExpireMediaOfMessage(ctx context.Context, arg ExpireMediaOfMessageParams) error {
 	_, err := q.db.Exec(ctx, expireMediaOfMessage, arg.Now, arg.MessageID)
 	return err
 }
 
 const getMedia = `-- name: GetMedia :one
-SELECT id, owner_id, kind, content_type, size, status, chat_type, chat_id, message_id, created_at, expires_at, delivered_at, last_access_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform, reminded_at FROM media WHERE id = $1
+SELECT id, owner_id, kind, content_type, size, status, chat_type, chat_id, message_id, created_at, expires_at, delivered_at, last_access_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform, reminded_at, copies_tracked, withdrawn FROM media WHERE id = $1
 `
 
 func (q *Queries) GetMedia(ctx context.Context, id uuid.UUID) (Medium, error) {
@@ -269,6 +271,8 @@ func (q *Queries) GetMedia(ctx context.Context, id uuid.UUID) (Medium, error) {
 		&i.FileName,
 		&i.Waveform,
 		&i.RemindedAt,
+		&i.CopiesTracked,
+		&i.Withdrawn,
 	)
 	return i, err
 }
@@ -432,7 +436,7 @@ func (q *Queries) MediaDownloaders(ctx context.Context, ids []uuid.UUID) ([]Medi
 }
 
 const mediaForMessages = `-- name: MediaForMessages :many
-SELECT id, message_id, kind, content_type, size, expires_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform FROM media
+SELECT id, message_id, kind, content_type, size, expires_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform, withdrawn, owner_id FROM media
 WHERE message_id = ANY($1::uuid[]) ORDER BY created_at, id
 `
 
@@ -450,6 +454,8 @@ type MediaForMessagesRow struct {
 	HasThumbnail bool
 	FileName     pgtype.Text
 	Waveform     []byte
+	Withdrawn    bool
+	OwnerID      pgtype.UUID
 }
 
 func (q *Queries) MediaForMessages(ctx context.Context, ids []uuid.UUID) ([]MediaForMessagesRow, error) {
@@ -475,6 +481,8 @@ func (q *Queries) MediaForMessages(ctx context.Context, ids []uuid.UUID) ([]Medi
 			&i.HasThumbnail,
 			&i.FileName,
 			&i.Waveform,
+			&i.Withdrawn,
+			&i.OwnerID,
 		); err != nil {
 			return nil, err
 		}
@@ -487,10 +495,13 @@ func (q *Queries) MediaForMessages(ctx context.Context, ids []uuid.UUID) ([]Medi
 }
 
 const mediaStoredBytes = `-- name: MediaStoredBytes :one
-SELECT COALESCE(sum(size), 0)::bigint FROM media WHERE deleted_at IS NULL
+SELECT ((SELECT COALESCE(sum(size), 0) FROM media WHERE deleted_at IS NULL)
+      + (SELECT COALESCE(sum(m.size), 0) FROM media_restores r JOIN media m ON m.id = r.media_id
+         WHERE r.deleted_at IS NULL AND r.claimed_at IS NOT NULL))::bigint
 `
 
-// bytes currently in R2 (or about to be): the global cap
+// bytes currently in R2 (or about to be): the global cap. Copies restored
+// from a user's device count too.
 func (q *Queries) MediaStoredBytes(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, mediaStoredBytes)
 	var column_1 int64

@@ -144,3 +144,18 @@ func TestServerErrorBusyIs503(t *testing.T) {
 		t.Fatalf("got %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 }
+
+func TestParseDevice(t *testing.T) {
+	id := uuid.New()
+	if d, ok := ParseDevice(id.String(), ""); !ok || d.ID != id || d.Web {
+		t.Fatalf("app: %v %v", d, ok)
+	}
+	if d, ok := ParseDevice(id.String(), "WEB"); !ok || !d.Web {
+		t.Fatalf("web: %v %v", d, ok)
+	}
+	for _, bad := range []string{"", "x", uuid.Nil.String(), "{" + id.String() + "}", id.String() + "0", strings.Repeat("a", 36)} {
+		if _, ok := ParseDevice(bad, ""); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

@@ -85,3 +85,24 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	ctx, _ = Start(ctx, id)
 	return ctx
 }
+
+// Device is the app installation a request comes from (X-Chirpy-Device):
+// a random id the app makes once. Web is true for the web app, which
+// keeps no files.
+type Device struct {
+	ID  uuid.UUID
+	Web bool
+}
+
+type deviceKey struct{}
+
+// WithDevice records the calling device.
+func WithDevice(ctx context.Context, d Device) context.Context {
+	return context.WithValue(ctx, deviceKey{}, d)
+}
+
+// DeviceOf returns the calling device; ok is false without one.
+func DeviceOf(ctx context.Context) (Device, bool) {
+	d, ok := ctx.Value(deviceKey{}).(Device)
+	return d, ok && d.ID != uuid.Nil
+}

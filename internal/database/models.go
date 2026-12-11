@@ -21,6 +21,12 @@ type AdminAction struct {
 	At          pgtype.Timestamp
 }
 
+type AppDevice struct {
+	UserID     uuid.UUID
+	DeviceID   uuid.UUID
+	LastSeenAt pgtype.Timestamp
+}
+
 type Call struct {
 	ID         uuid.UUID
 	CallerID   pgtype.UUID
@@ -101,33 +107,55 @@ type Groupmessage struct {
 	MentionAll  bool
 }
 
+type MediaCopy struct {
+	MediaID  uuid.UUID
+	UserID   uuid.UUID
+	DeviceID uuid.UUID
+}
+
 type MediaDownload struct {
 	MediaID uuid.UUID
 	UserID  uuid.UUID
 }
 
+type MediaRestore struct {
+	ID            uuid.UUID
+	MediaID       uuid.UUID
+	UserID        uuid.UUID
+	AskerDevice   uuid.UUID
+	Asked         []uuid.UUID
+	Missing       []uuid.UUID
+	CreatedAt     pgtype.Timestamp
+	ClaimedDevice pgtype.UUID
+	ClaimedAt     pgtype.Timestamp
+	UploadedAt    pgtype.Timestamp
+	DeletedAt     pgtype.Timestamp
+}
+
 type Medium struct {
-	ID           uuid.UUID
-	OwnerID      pgtype.UUID
-	Kind         string
-	ContentType  string
-	Size         int64
-	Status       string
-	ChatType     pgtype.Text
-	ChatID       pgtype.UUID
-	MessageID    pgtype.UUID
-	CreatedAt    pgtype.Timestamp
-	ExpiresAt    pgtype.Timestamp
-	DeliveredAt  pgtype.Timestamp
-	LastAccessAt pgtype.Timestamp
-	DeletedAt    pgtype.Timestamp
-	DurationMs   pgtype.Int4
-	Width        pgtype.Int4
-	Height       pgtype.Int4
-	HasThumbnail bool
-	FileName     pgtype.Text
-	Waveform     []byte
-	RemindedAt   pgtype.Timestamp
+	ID            uuid.UUID
+	OwnerID       pgtype.UUID
+	Kind          string
+	ContentType   string
+	Size          int64
+	Status        string
+	ChatType      pgtype.Text
+	ChatID        pgtype.UUID
+	MessageID     pgtype.UUID
+	CreatedAt     pgtype.Timestamp
+	ExpiresAt     pgtype.Timestamp
+	DeliveredAt   pgtype.Timestamp
+	LastAccessAt  pgtype.Timestamp
+	DeletedAt     pgtype.Timestamp
+	DurationMs    pgtype.Int4
+	Width         pgtype.Int4
+	Height        pgtype.Int4
+	HasThumbnail  bool
+	FileName      pgtype.Text
+	Waveform      []byte
+	RemindedAt    pgtype.Timestamp
+	CopiesTracked bool
+	Withdrawn     bool
 }
 
 type MemberTable struct {
@@ -306,6 +334,7 @@ type UserDevice struct {
 	Platform   string
 	CreatedAt  pgtype.Timestamp
 	LastSeenAt pgtype.Timestamp
+	DeviceID   pgtype.UUID
 }
 
 type UserIdentity struct {

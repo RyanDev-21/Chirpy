@@ -1538,11 +1538,9 @@ apps, never execute them.
   their account also deletes the media.
 - Push for a message without text says `📷 Photo`, `🎥 Video`, `📷 3 photos`…
 
-### Proposed: files on your other devices (not built yet)
+### Files on your other devices
 
-**Status: agreed with the frontend, 8 December 2026. Not built yet.** For
-v1 the app shows "No longer available" for every expired file; the rest
-follows when the server side is built.
+**Status: built (December 2026).** Agreed with the frontend on 8 December.
 
 **The problem:** the server keeps a file only for a while (see **How long the
 server keeps them** above). Text syncs to every device forever, but a file
@@ -1552,7 +1550,8 @@ phone) opens the chat. Then only the device that downloaded it has it.
 **1. A device id.** The app makes a random id once per installation (a
 UUID kept in the app's storage, not a hardware id) and sends it as the
 header `X-Chirpy-Device: <uuid>` on **every request** (and the WebSocket
-connect). Every route accepts it; routes that don't use it ignore it. With it the server knows
+connect). Every route accepts it; routes that don't use it ignore it. A
+value that isn't a UUID is ignored. With it the server knows
 **which of your devices** has which file:
 - downloading a file (`GET /api/media/{id}`) records "this device has it".
   It's recorded when the download link is handed out, not when the file
@@ -1562,8 +1561,10 @@ connect). Every route accepts it; routes that don't use it ignore it. With it th
 - `POST /api/media/forget` `{"ids":["…"]}`: this device deleted these files
   from its storage (for example on the storage screen). `204`. At most 500
   ids per call.
-- Signing out (`POST /api/revoke` / logging out) with the header forgets
-  everything that device had.
+- Signing out with the header forgets everything that device had: both
+  `POST /api/revoke` and `DELETE /api/devices` (push logout) do it.
+  "Sign out everywhere" (and a password change or reset) forgets every
+  device's records.
 - **The app deleted without signing out** (then maybe installed again,
   which makes a new device id). The old device's records go away in three
   ways:
@@ -1573,12 +1574,14 @@ connect). Every route accepts it; routes that don't use it ignore it. With it th
   - **"I don't have it":** a device asked for a file it no longer has
     answers `MediaMissing` (see 3). The server drops that record at once.
   - **Unused devices:** a device not seen for 60 days loses its records.
+  - At most 10 devices per account are remembered; the least recently
+    used goes first.
 - Keep the device id **out of Android's automatic backup** (and iCloud
   backup). Otherwise a reinstall restores the old id without the files.
 
 **2. Which message to show.** Once the server copy is gone
-(`"expired": true`), each file in chat history and in the `msg` event
-also says
+(`"expired": true`), each file in chat history (and in `GET
+/api/chats/changes`) also says
 **`"on_my_devices": true|false`**: whether one of your **other** devices
 (not the one asking) still has it.
 - `false`: **"This photo is no longer available."** No button.
@@ -1586,19 +1589,35 @@ also says
   other device"** button (3).
 - The device asking knows itself whether it has the file, so check local
   storage first.
+- Without the header, any of your devices counts.
+- A deleted message's file, or one whose sender deleted their account, is
+  always `false`.
+- Files sent before this existed have no device records: `true` if you
+  sent or downloaded them on any device.
+- (A new message's files aren't expired, so the `msg` event never has
+  the field.)
 
 **3. Getting it from another device.**
 1. The device without it sends the WebSocket event
    `MediaRequest {"media_id"}`. The server checks you may see the file (the
-   same rule as downloading).
+   same rule as downloading); for a file you may not see, nothing comes
+   back. If the server copy is still there, or a restored copy already
+   is, the answer is `MediaRestored` straight away.
 2. Your **own** devices that have it **and are online** get
    `MediaWanted {"media_id","request_id"}`. Nobody else's devices are asked.
 3. A device that **no longer has it** sends
    `MediaMissing {"media_id","request_id"}`, and the server forgets that
-   record. A device that still has it calls `POST /api/media/{id}/restore` → `200
-   {"upload_url","headers","expires_in"}` (the same kind of upload link as
-   sending), and `PUT`s the file. Its size and type must match the
-   original.
+   record. A device that still has it calls `POST /api/media/{id}/restore`
+   (with its header) → `200 {"media_id","upload_url","method","headers",
+   "expires_in"}` (the same kind of upload link as sending), and `PUT`s the
+   file with those headers. Its size and type must match the original.
+   Then it calls **`POST /api/media/{id}/restored`** → `204`. `400` if the
+   upload isn't there or doesn't match. If the `PUT` failed, call
+   `restore` again for a new link.
+   - `restore` errors: `404` if you weren't asked (no open request for this
+     device), `400` without the header or from the web app, `429` over the
+     daily upload limit (a restored copy counts like an upload), `507` if
+     storage is full.
    - **Only the first device restores.** Once one has called `restore`,
      the others get `MediaRequestDone {"request_id"}`, and a later
      `restore` for the same request gets `409`. A big file isn't uploaded
@@ -1611,6 +1630,10 @@ also says
 - **The restored copy is only for your own devices**, never the rest of
   the chat. A changed picture can't be passed off as what someone else
   sent. It's kept 24 hours.
+- At most 100 requests per account per day; beyond that the answer is
+  `MediaUnavailable {"media_id","reason":"limit"}`.
+- At most 30 `Media*` events per minute per connection; extra ones are
+  dropped.
 - If none of your devices with the file is online, the asking device gets
   `MediaUnavailable {"media_id","reason":"no_device_online"}`. Show "Open
   Chirpy on your other device and try again."
@@ -1629,7 +1652,10 @@ WebSocket, so `MediaWanted` only reaches devices with the app open, and
 names stay the same for that.
 
 **Web:** the web app keeps no files, so it never has one; it can only ask.
-Its device id lives in the browser's storage.
+Its device id lives in the browser's storage. Send
+**`X-Chirpy-Device-Type: web`** with it, so its downloads aren't recorded
+as copies. A browser can't set headers on the WebSocket, so send both
+headers on `POST /api/chats/ws/ticket`; the ticket carries them.
 
 **Cost:** one extra upload per rescued file, which is rare. The device
 records are small and are removed with the file and on sign-out.

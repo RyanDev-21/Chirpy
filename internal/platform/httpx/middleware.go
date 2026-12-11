@@ -180,7 +180,7 @@ func CORS(allowed []string) func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-Chirpy-Device, X-Chirpy-Device-Type")
 			}
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -204,4 +204,34 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// DeviceHeader and DeviceTypeHeader name the calling app installation: a
+// random UUID the app makes once, and "web" for the web app (which keeps
+// no files). Bad or missing values are ignored.
+const (
+	DeviceHeader     = "X-Chirpy-Device"
+	DeviceTypeHeader = "X-Chirpy-Device-Type"
+)
+
+// Device puts the calling device (if any) on the request context.
+func Device(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d, ok := ParseDevice(r.Header.Get(DeviceHeader), r.Header.Get(DeviceTypeHeader)); ok {
+			r = r.WithContext(reqctx.WithDevice(r.Context(), d))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ParseDevice reads a device id and type.
+func ParseDevice(id, kind string) (reqctx.Device, bool) {
+	if len(id) != 36 {
+		return reqctx.Device{}, false
+	}
+	u, err := uuid.Parse(id)
+	if err != nil || u == uuid.Nil {
+		return reqctx.Device{}, false
+	}
+	return reqctx.Device{ID: u, Web: strings.EqualFold(kind, "web")}, true
 }

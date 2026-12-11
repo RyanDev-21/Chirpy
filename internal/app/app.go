@@ -256,6 +256,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, opts ...Op
 	a.media = media.NewService(queries, store, a.groups, logger)
 	a.media.SetStorageLimit(int64(cfg.MediaStorageGB) * 1_000_000_000)
 	a.groups.OnDelete(a.media.ExpireGroup)
+	a.media.SetDevices(mediaDevices{hub: a.hub})
+	a.hub.SetMedia(mediaEvents{svc: a.media})
+	userRepo.files = a.media
 	if store != nil {
 		a.chat.SetMedia(a.media)
 	} else {
@@ -263,6 +266,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, opts ...Op
 	}
 	a.auth = authsvc.NewAuthService(users.NewUserRepo(queries), authsvc.NewAuthRepo(queries), cfg.JWTSecret,
 		cfg.AccessTokenTTL, cfg.RefreshTokenTTL, logger)
+	authsvc.OnSignOut(a.auth, a.media.SignedOut)
 	sender := o.mailer
 	switch {
 	case sender != nil:

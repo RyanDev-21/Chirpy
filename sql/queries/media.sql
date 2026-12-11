@@ -8,8 +8,11 @@ VALUES (@id, @owner_id, @kind, @content_type, @size, @now::timestamp, @expires_a
 SELECT COALESCE(sum(size), 0)::bigint FROM media WHERE owner_id = @owner_id AND created_at >= @since::timestamp;
 
 -- name: MediaStoredBytes :one
--- bytes currently in R2 (or about to be): the global cap
-SELECT COALESCE(sum(size), 0)::bigint FROM media WHERE deleted_at IS NULL;
+-- bytes currently in R2 (or about to be): the global cap. Copies restored
+-- from a user's device count too.
+SELECT ((SELECT COALESCE(sum(size), 0) FROM media WHERE deleted_at IS NULL)
+      + (SELECT COALESCE(sum(m.size), 0) FROM media_restores r JOIN media m ON m.id = r.media_id
+         WHERE r.deleted_at IS NULL AND r.claimed_at IS NOT NULL))::bigint;
 
 -- name: GetMedia :one
 SELECT * FROM media WHERE id = $1;
@@ -20,7 +23,7 @@ UPDATE media SET status = 'ready', chat_type = @chat_type, chat_id = @chat_id, m
 WHERE id = @id AND owner_id = @owner_id AND status = 'pending' AND deleted_at IS NULL;
 
 -- name: MediaForMessages :many
-SELECT id, message_id, kind, content_type, size, expires_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform FROM media
+SELECT id, message_id, kind, content_type, size, expires_at, deleted_at, duration_ms, width, height, has_thumbnail, file_name, waveform, withdrawn, owner_id FROM media
 WHERE message_id = ANY(@ids::uuid[]) ORDER BY created_at, id;
 
 -- name: RecordMediaDownload :exec
@@ -37,12 +40,14 @@ UPDATE media SET delivered_at = @now::timestamp WHERE id = @id AND delivered_at 
 
 -- name: ExpireMediaOfMessage :exec
 -- deleting a message deletes its media at the next cleanup
-UPDATE media SET expires_at = @now::timestamp WHERE message_id = @message_id AND deleted_at IS NULL;
+-- (and it's never restored from someone's device)
+UPDATE media SET expires_at = CASE WHEN deleted_at IS NULL THEN @now::timestamp ELSE expires_at END, withdrawn = true
+WHERE message_id = @message_id;
 
 -- name: ExpireMediaOfGroup :exec
 -- a deleted group's media goes at the next cleanup
-UPDATE media SET expires_at = @now::timestamp
-WHERE chat_type = 'public' AND chat_id = @group_id AND deleted_at IS NULL;
+UPDATE media SET expires_at = CASE WHEN deleted_at IS NULL THEN @now::timestamp ELSE expires_at END, withdrawn = true
+WHERE chat_type = 'public' AND chat_id = @group_id;
 
 -- name: MediaToDelete :many
 -- delivered 24 h ago, past the 7-day limit, or uploads never attached
