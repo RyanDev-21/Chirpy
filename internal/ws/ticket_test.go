@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"github.com/google/uuid"
 )
 
@@ -37,5 +38,21 @@ func TestTickets(t *testing.T) {
 		if _, _, ok := tk.Redeem(bad); ok {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+func TestTicketCarriesDevice(t *testing.T) {
+	tk := NewTickets("secret")
+	u, d := uuid.New(), reqctx.Device{ID: uuid.New(), Web: true}
+	ticket, err := tk.IssueFor(u, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, dev, _, ok := tk.RedeemDevice(ticket); !ok || got != u || dev != d {
+		t.Fatalf("redeem = %v %v %v", got, dev, ok)
+	}
+	plain, _ := tk.Issue(u)
+	if _, dev, _, ok := tk.RedeemDevice(plain); !ok || dev.ID != uuid.Nil || dev.Web {
+		t.Fatalf("no device: %v %v", dev, ok)
 	}
 }

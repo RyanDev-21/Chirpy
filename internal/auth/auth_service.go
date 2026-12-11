@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"RyanDev-21.com/Chirpy/internal/platform/secure"
 	"RyanDev-21.com/Chirpy/internal/users"
 	"github.com/google/uuid"
@@ -30,6 +31,7 @@ type authService struct {
 	accessTTL  time.Duration
 	refreshTTL time.Duration
 	logger     *slog.Logger
+	signedOut  func(ctx context.Context, user uuid.UUID)
 }
 
 // Default token lifetimes, used when the config leaves them unset.
@@ -104,7 +106,25 @@ func (s *authService) Login(ctx context.Context, email, password string) (access
 }
 
 func (s *authService) Revoke(ctx context.Context, token string) error {
-	return s.authRepo.RevokeToken(ctx, token)
+	if _, ok := reqctx.DeviceOf(ctx); !ok || s.signedOut == nil {
+		return s.authRepo.RevokeToken(ctx, token)
+	}
+	rt, lookupErr := s.authRepo.GetRefreshToken(ctx, token) // unknown or revoked: nothing to forget
+	if err := s.authRepo.RevokeToken(ctx, token); err != nil {
+		return err
+	}
+	if lookupErr == nil {
+		s.signedOut(ctx, rt.UserID)
+	}
+	return nil
+}
+
+// OnSignOut runs fn after a refresh token is revoked (signing out on one
+// device), with the request's context (it carries the device).
+func OnSignOut(svc AuthService, fn func(ctx context.Context, user uuid.UUID)) {
+	if s, ok := svc.(*authService); ok {
+		s.signedOut = fn
+	}
 }
 
 // Refresh rotates a refresh token: the old one is revoked and a new pair

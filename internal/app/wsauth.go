@@ -6,6 +6,7 @@ import (
 	"RyanDev-21.com/Chirpy/internal/platform/httpx"
 	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"RyanDev-21.com/Chirpy/internal/ws"
+	"github.com/google/uuid"
 )
 
 // wsTicket handles POST /api/chats/ws/ticket (authenticated): a one-time,
@@ -16,7 +17,8 @@ func (a *App) wsTicket(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	t, err := a.tickets.Issue(me)
+	d, _ := reqctx.DeviceOf(r.Context())
+	t, err := a.tickets.IssueFor(me, d)
 	if err != nil {
 		httpx.ServerError(w, r, err)
 		return
@@ -36,7 +38,7 @@ func (a *App) wsAuth(authed func(http.Handler) http.Handler) func(http.Handler) 
 				withHeader.ServeHTTP(w, r)
 				return
 			}
-			user, issued, ok := a.tickets.Redeem(ticket)
+			user, device, issued, ok := a.tickets.RedeemDevice(ticket)
 			if !ok {
 				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -49,7 +51,11 @@ func (a *App) wsAuth(authed func(http.Handler) http.Handler) func(http.Handler) 
 				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(reqctx.WithUser(r.Context(), user)))
+			ctx := reqctx.WithUser(r.Context(), user)
+			if device.ID != uuid.Nil {
+				ctx = reqctx.WithDevice(ctx, device)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

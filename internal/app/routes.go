@@ -74,6 +74,8 @@ func (a *App) Router() http.Handler {
 	r.Use(chimw.Recoverer)
 	r.Use(httpx.SecurityHeaders)
 	r.Use(httpx.CORS(a.cfg.CORSOrigins))
+	r.Use(httpx.Device)
+	r.Use(a.touchDevice)
 
 	limit := func(p limitPolicy) func(http.Handler) http.Handler {
 		return ratelimit.Middleware(a.limiter(p), p.name, a.logger)
@@ -169,6 +171,9 @@ func (a *App) Router() http.Handler {
 
 			r.With(limit(limitMedia)).Post("/media", a.handlers.media.Create)
 			r.Get("/media/{media_id}", a.handlers.media.Get)
+			r.With(limit(limitDevices)).Post("/media/forget", a.handlers.media.Forget)
+			r.With(limit(limitMedia)).Post("/media/{media_id}/restore", a.handlers.media.Restore)
+			r.With(limit(limitMedia)).Post("/media/{media_id}/restored", a.handlers.media.Restored)
 			r.With(limit(limitThumb)).Put("/media/{media_id}/thumbnail", a.handlers.media.PutThumbnail)
 			r.Get("/media/{media_id}/thumbnail", a.handlers.media.GetThumbnail)
 

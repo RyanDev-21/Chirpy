@@ -6,6 +6,7 @@ package push
 
 import (
 	"RyanDev-21.com/Chirpy/internal/characters"
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"RyanDev-21.com/Chirpy/internal/platform/telemetry"
 	"context"
 	"errors"
@@ -194,6 +195,9 @@ func (s *Service) Handle(ctx context.Context, j Job) error {
 		}
 	}
 	if len(dead) > 0 {
+		if err := s.q.ForgetDevicesOfDeadTokens(ctx, dead); err != nil {
+			s.logger.WarnContext(ctx, "failed to forget files of uninstalled devices", "error", err)
+		}
 		if err := s.q.DeleteDeadTokens(ctx, dead); err != nil {
 			s.logger.WarnContext(ctx, "failed to forget dead device tokens", "error", err)
 		}
@@ -400,11 +404,26 @@ func (s *Service) RegisterDevice(ctx context.Context, user uuid.UUID, token, pla
 	if token == "" || len(token) > 4096 || (platform != "android" && platform != "ios" && platform != "web") {
 		return ErrBadDevice
 	}
-	return s.q.UpsertDevice(ctx, database.UpsertDeviceParams{Token: token, UserID: user, Platform: platform})
+	if err := s.q.UpsertDevice(ctx, database.UpsertDeviceParams{Token: token, UserID: user, Platform: platform}); err != nil {
+		return err
+	}
+	// the app install behind the token: when Google reports the token gone
+	// (uninstalled), that device's file records go too
+	if d, ok := reqctx.DeviceOf(ctx); ok && !d.Web {
+		return s.q.SetPushDevice(ctx, database.SetPushDeviceParams{Token: token, UserID: user, DeviceID: pgtype.UUID{Bytes: d.ID, Valid: true}})
+	}
+	return nil
 }
 
 func (s *Service) RemoveDevice(ctx context.Context, user uuid.UUID, token string) error {
-	return s.q.DeleteDevice(ctx, database.DeleteDeviceParams{Token: token, UserID: user})
+	if err := s.q.DeleteDevice(ctx, database.DeleteDeviceParams{Token: token, UserID: user}); err != nil {
+		return err
+	}
+	// logging out on this device: it no longer counts as having files
+	if d, ok := reqctx.DeviceOf(ctx); ok {
+		return s.q.ForgetAppDevice(ctx, database.ForgetAppDeviceParams{UserID: user, DeviceID: d.ID})
+	}
+	return nil
 }
 
 // ForgetDevices removes all of a user's phones (when their sessions end).

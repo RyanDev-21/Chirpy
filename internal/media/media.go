@@ -88,6 +88,9 @@ type Attachment struct {
 	// Waveform: voice messages, bar heights 0-255, for drawing the bubble
 	// before the audio is downloaded.
 	Waveform Waveform `json:"waveform,omitempty"`
+	// OnMyDevices, on expired files in chat history: whether one of the
+	// caller's other devices still has it ("Get it from my other device").
+	OnMyDevices *bool `json:"on_my_devices,omitempty"`
 }
 
 // Members lists a group's members (groups.GroupService).
@@ -102,6 +105,8 @@ type Service struct {
 	logger  *slog.Logger
 	now     func() time.Time
 	limit   int64 // storage in R2 (bytes)
+	devices Devices
+	dev     deviceState
 }
 
 func NewService(q *database.Queries, store Storage, members Members, logger *slog.Logger) *Service {
@@ -291,6 +296,9 @@ func (s *Service) Attach(ctx context.Context, owner uuid.UUID, ids []uuid.UUID, 
 			return nil, ErrBadAttachment
 		}
 	}
+	for _, id := range ids { // the sending device has them
+		s.recordCopy(ctx, owner, id)
+	}
 	return out, nil
 }
 
@@ -412,12 +420,17 @@ func (s *Service) ForMessages(ctx context.Context, msgIDs []uuid.UUID) (map[uuid
 	if err != nil {
 		return nil, err
 	}
+	restorable := map[uuid.UUID]bool{}
 	for _, r := range rows {
+		restorable[r.ID] = !r.Withdrawn && r.OwnerID.Valid
 		mid := uuid.UUID(r.MessageID.Bytes)
 		out[mid] = append(out[mid], Attachment{ID: r.ID, Kind: r.Kind, ContentType: r.ContentType, Size: r.Size,
 			ExpiresAt: r.ExpiresAt.Time.UTC(), Expired: r.DeletedAt.Valid,
 			DurationMs: int(r.DurationMs.Int32), Width: int(r.Width.Int32), Height: int(r.Height.Int32), Thumbnail: r.HasThumbnail && !r.DeletedAt.Valid,
 			FileName: r.FileName.String, Waveform: r.Waveform})
+	}
+	if err := s.markOnMyDevices(ctx, out, restorable); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -431,7 +444,11 @@ func (s *Service) ExpireGroup(ctx context.Context, groupID uuid.UUID) {
 
 // ExpireMessage schedules a deleted message's media for removal.
 func (s *Service) ExpireMessage(ctx context.Context, msgID uuid.UUID) error {
-	return s.q.ExpireMediaOfMessage(ctx, database.ExpireMediaOfMessageParams{MessageID: pgtype.UUID{Bytes: msgID, Valid: true}, Now: ts(s.now())})
+	mid := pgtype.UUID{Bytes: msgID, Valid: true}
+	if err := s.q.ExpireMediaOfMessage(ctx, database.ExpireMediaOfMessageParams{MessageID: mid, Now: ts(s.now())}); err != nil {
+		return err
+	}
+	return s.q.ForgetCopiesOfMessage(ctx, mid)
 }
 
 // Download is the answer to GET /api/media/{id}.
@@ -446,9 +463,16 @@ type Download struct {
 // Download checks that viewer is in the chat, records the download and
 // returns a short-lived link.
 func (s *Service) Download(ctx context.Context, viewer, id uuid.UUID) (Download, error) {
-	m, owner, recipients, err := s.access(ctx, viewer, id)
+	m, owner, recipients, err := s.accessAny(ctx, viewer, id)
 	if err != nil {
 		return Download{}, err
+	}
+	if m.DeletedAt.Valid || !m.OwnerID.Valid {
+		// gone from the server: a copy one of the viewer's devices sent again
+		return s.restoredDownload(ctx, viewer, m)
+	}
+	if m.ChatType.String == "private" || m.ChatType.String == "public" {
+		s.recordCopy(ctx, viewer, id) // when the link is handed out
 	}
 	now := s.now()
 	if viewer != owner {
@@ -489,6 +513,7 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	deleted := s.remove(ctx, ids, "expired")
+	s.cleanupDevices(ctx)
 	stored, err := s.q.MediaStoredBytes(ctx)
 	if err != nil || stored <= s.limit*90/100 {
 		return deleted, err
@@ -545,6 +570,15 @@ func (s *Service) remove(ctx context.Context, ids []uuid.UUID, reason string) in
 // chat, or current members of the group. recipients are who must download
 // it before the 24 h clock starts (nil for big groups).
 func (s *Service) access(ctx context.Context, viewer, id uuid.UUID) (database.Medium, uuid.UUID, []uuid.UUID, error) {
+	m, owner, recipients, err := s.accessAny(ctx, viewer, id)
+	if err == nil && (m.DeletedAt.Valid || !m.OwnerID.Valid) {
+		return database.Medium{}, uuid.Nil, nil, ErrExpired
+	}
+	return m, owner, recipients, err
+}
+
+// accessAny is access that also returns files already gone from storage.
+func (s *Service) accessAny(ctx context.Context, viewer, id uuid.UUID) (database.Medium, uuid.UUID, []uuid.UUID, error) {
 	var none database.Medium
 	if s.store == nil {
 		return none, uuid.Nil, nil, ErrDisabled
@@ -588,9 +622,6 @@ func (s *Service) access(ctx context.Context, viewer, id uuid.UUID) (database.Me
 		}
 	default:
 		return none, uuid.Nil, nil, ErrNotFound
-	}
-	if m.DeletedAt.Valid || !m.OwnerID.Valid {
-		return none, uuid.Nil, nil, ErrExpired
 	}
 	return m, owner, recipients, nil
 }
@@ -736,5 +767,9 @@ func (s *Service) overQuota(ctx context.Context, owner uuid.UUID, size int64, no
 	if err != nil {
 		return false, err
 	}
-	return used+size > DailyUserBytes || files >= DailyUserFiles, nil
+	restored, err := s.q.RestoredBytesSince(ctx, database.RestoredBytesSinceParams{UserID: owner, Since: since})
+	if err != nil {
+		return false, err
+	}
+	return used+restored+size > DailyUserBytes || files >= DailyUserFiles, nil
 }

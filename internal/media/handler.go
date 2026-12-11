@@ -7,6 +7,7 @@ import (
 
 	"RyanDev-21.com/Chirpy/internal/platform/httpx"
 	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
+	"github.com/google/uuid"
 )
 
 type Handler struct{ svc *Service }
@@ -29,6 +30,12 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrExpired):
 		httpx.Error(w, http.StatusGone, err.Error())
+	case errors.Is(err, ErrNoDevice), errors.Is(err, ErrTooManyForget), errors.Is(err, ErrNotUploaded):
+		httpx.Error(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrNoRestore):
+		httpx.Error(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrRestoreTaken):
+		httpx.Error(w, http.StatusConflict, err.Error())
 	default:
 		httpx.ServerError(w, r, err)
 	}
@@ -119,4 +126,68 @@ func (h *Handler) GetThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, d)
+}
+
+// Forget handles POST /api/media/forget {"ids":[...]}: this device deleted
+// these files from its storage (X-Chirpy-Device).
+func (h *Handler) Forget(w http.ResponseWriter, r *http.Request) {
+	me, err := reqctx.User(r.Context())
+	if err != nil {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var b struct {
+		IDs []uuid.UUID `json:"ids"`
+	}
+	if err := httpx.Decode(w, r, &b); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "ids must be media ids")
+		return
+	}
+	if err := h.svc.Forget(r.Context(), me, b.IDs); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Restore handles POST /api/media/{media_id}/restore: one of the caller's
+// devices that was asked for the file (MediaWanted) gets a link to upload
+// it again; 409 if another of their devices already is.
+func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
+	me, err := reqctx.User(r.Context())
+	if err != nil {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	id, err := httpx.PathUUID(r, "media_id")
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid media id")
+		return
+	}
+	up, err := h.svc.Restore(r.Context(), me, id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, up)
+}
+
+// Restored handles POST /api/media/{media_id}/restored: the upload is done;
+// the asking device gets MediaRestored.
+func (h *Handler) Restored(w http.ResponseWriter, r *http.Request) {
+	me, err := reqctx.User(r.Context())
+	if err != nil {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	id, err := httpx.PathUUID(r, "media_id")
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid media id")
+		return
+	}
+	if err := h.svc.Restored(r.Context(), me, id); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

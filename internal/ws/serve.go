@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"RyanDev-21.com/Chirpy/internal/platform/reqctx"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
@@ -31,6 +32,9 @@ func (h *Hub) Serve(up *websocket.Upgrader, w http.ResponseWriter, r *http.Reque
 		return err // the upgrader already wrote an HTTP error
 	}
 	client := NewClient(h, conn, make(chan []byte, 256), userID)
+	if d, ok := reqctx.DeviceOf(r.Context()); ok {
+		client.Device, client.Web = d.ID, d.Web
+	}
 	h.Register <- client
 	go client.WritePump()
 	go client.ReadPump()
