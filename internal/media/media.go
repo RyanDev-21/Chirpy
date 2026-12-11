@@ -296,12 +296,13 @@ func (s *Service) Attach(ctx context.Context, owner uuid.UUID, ids []uuid.UUID, 
 
 // AttachStory makes the owner's uploaded photo a story's; it expires with
 // the story.
-func (s *Service) AttachStory(ctx context.Context, owner, id, storyID uuid.UUID, expires time.Time) (Attachment, error) {
+func (s *Service) AttachStory(ctx context.Context, owner, id, storyID uuid.UUID, expires time.Time, contentType string) (Attachment, error) {
 	if s.store == nil {
 		return Attachment{}, ErrDisabled
 	}
 	m, err := s.q.GetMedia(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (m.OwnerID != pu(owner) || m.Status != "pending" || m.DeletedAt.Valid || m.Kind != "image")) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (m.OwnerID != pu(owner) || m.Status != "pending" || m.DeletedAt.Valid || m.Kind != "image" ||
+		(contentType != "" && m.ContentType != contentType))) {
 		return Attachment{}, ErrBadAttachment
 	}
 	if err != nil {
